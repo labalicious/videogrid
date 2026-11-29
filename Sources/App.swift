@@ -40,6 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .resume: if !restoreSession() { openDefaultWindows() }
             case .defaults: openDefaultWindows()
             case .ask: showPicker()
+            case .session:
+                if !(Prefs.launchSession.map { openSession(named: $0, replacing: false) } ?? false) { openDefaultWindows() }
             }
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -93,16 +95,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Returns false when there was nothing to resume.
     private func restoreSession() -> Bool {
         guard let session = SavedSession.load(), !session.windows.isEmpty else { return false }
-        for saved in session.windows.prefix(Prefs.maxWindows) {
-            guard let layout = try? GridLayout.parse(saved.layout) else { continue }
-            var frame: NSRect? = NSRectFromString(saved.frame)
-            if let f = frame, f.width < 100 || !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(f) }) {
-                frame = nil                                   // that display isn't connected now
-            }
-            openGrid(layout, frame: frame).restore(saved)
-        }
+        for saved in session.windows.prefix(Prefs.maxWindows) { open(saved) }
         return !grids.isEmpty
     }
+
+    @discardableResult
+    private func open(_ saved: SavedWindow, layoutOnly: Bool = false) -> GridWindowController? {
+        guard let layout = try? GridLayout.parse(saved.layout) else { return nil }
+        var frame: NSRect? = NSRectFromString(saved.frame)
+        if let f = frame, f.width < 100 || !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(f) }) {
+            frame = nil                                   // that display isn't connected now
+        }
+        let grid = openGrid(layout, frame: frame)
+        grid.restore(saved, layoutOnly: layoutOnly)
+        return grid
+    }
+
+    // MARK: Named sessions
+
+    @objc func saveNamedSession(_ sender: Any?) {
+        guard !grids.isEmpty else { NSSound.beep(); return }
+        let alert = NSAlert()
+        alert.messageText = "Save Session"
+        alert.informativeText = "Saves \(grids.count == 1 ? "this window" : "all \(grids.count) windows") under a name. "
+            + "Open it again from File → Open Session."
+        let name = NSTextField(string: "")
+        name.placeholderString = "Session name"
+        let everything = NSButton(radioButtonWithTitle: "Everything: videos, playlists, tile sizes and all settings",
+                                  target: self, action: #selector(radioPicked(_:)))
+        let layoutOnly = NSButton(radioButtonWithTitle: "Just the layout: windows, tiles, names and sizes",
+                                  target: self, action: #selector(radioPicked(_:)))
+        everything.state = .on
+        let stack = NSStackView(views: [name, everything, layoutOnly])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        name.widthAnchor.constraint(equalToConstant: 340).isActive = true
+        stack.frame = NSRect(origin: .zero, size: stack.fittingSize)
+        alert.accessoryView = stack
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = name
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let title = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { NSSound.beep(); return }
+        if SavedSessions.exists(title) {
+            let ask = NSAlert()
+            ask.messageText = "Replace the session “\(title)”?"
+            ask.informativeText = "A session with that name is already saved."
+            ask.addButton(withTitle: "Replace")
+            ask.addButton(withTitle: "Cancel")
+            guard ask.runModal() == .alertFirstButtonReturn else { return }
+        }
+        do {
+            try SavedSessions.save(title, windows: grids.map { $0.snapshot() }, everything: everything.state == .on)
+            Prefs.post()
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+
+    /// The two radio buttons in Save Session share a parent, so AppKit switches them; nothing to do.
+    @objc private func radioPicked(_ sender: NSButton) {}
+
+    @objc func openNamedSession(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        if !openSession(named: name, replacing: true) {
+            let alert = NSAlert()
+            alert.messageText = "Couldn't open the session “\(name)”"
+            alert.informativeText = "The file may have been moved or damaged."
+            alert.runModal()
+        }
+    }
+
+    /// Opens a saved session's windows; `replacing` closes the windows open now (after the new
+    /// ones are up, since closing the last window quits).
+    @discardableResult
+    func openSession(named name: String, replacing: Bool) -> Bool {
+        guard let s = SavedSessions.load(name), !s.windows.isEmpty else { return false }
+        let old = replacing ? grids : []
+        if s.everything { SavedSessions.apply(settings: s.settings) }
+        for saved in s.windows.prefix(Prefs.maxWindows) { open(saved, layoutOnly: !s.everything) }
+        for g in old { g.window?.close() }
+        return true
+    }
+
+    @objc func revealSessions(_ sender: Any?) { SavedSessions.reveal() }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -247,6 +325,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ⌥⌘M  Mute / unmute all    ⌥-click a speaker: hear only that tile
         ⌥⌘4 / ⌥⌘6 / ⌥⌘9  Switch to 2×2 / 3×2 / 3×3   ⇧⌘L  Custom layout
         ⌘1  Move the selected tile to position 1 (the big one)
+        Tile corner buttons: drag ✥ onto another tile to swap, × closes
+        Right-click a tile: name, swap, merge with a neighbour, close
+        ⌘S  Save session (everything or just the layout)   ⌘Z  Undo
         Drag the line between two videos to resize them
               (⌥-drag moves the whole line, double-click evens them out)
         """
@@ -274,6 +355,11 @@ enum MainMenu {
         file.addItem(withTitle: "New Grid Window…", action: #selector(AppDelegate.newGridWindow(_:)), keyEquivalent: "n")
         file.addItem(withTitle: "Add Files to Selected Tile…", action: #selector(GridWindowController.addFilesToSelectedTile(_:)), keyEquivalent: "o")
         file.addItem(.separator())
+        file.addItem(withTitle: "Save Session…", action: #selector(AppDelegate.saveNamedSession(_:)), keyEquivalent: "s")
+        let sessions = NSMenu(title: "Open Session")
+        sessions.delegate = SessionMenu.shared
+        file.addItem(withTitle: sessions.title, action: nil, keyEquivalent: "").submenu = sessions
+        file.addItem(.separator())
         file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 
         let layout = submenu(in: main, "Layout")
@@ -292,6 +378,8 @@ enum MainMenu {
         layout.addItem(.separator())
         layout.addItem(withTitle: "Reset Tile Sizes", action: #selector(GridWindowController.resetTileSizes(_:)), keyEquivalent: "")
         layout.addItem(withTitle: "Move Selected Tile to Position 1", action: #selector(GridWindowController.moveSelectedToFirst(_:)), keyEquivalent: "1")
+        layout.addItem(withTitle: "Name Selected Tile…", action: #selector(GridWindowController.nameSelectedTile(_:)), keyEquivalent: "")
+        layout.addItem(withTitle: "Close Selected Tile", action: #selector(GridWindowController.closeSelectedTile(_:)), keyEquivalent: "")
 
         let edit = submenu(in: main, "Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
@@ -367,5 +455,27 @@ enum MainMenu {
         item.submenu = menu
         main.addItem(item)
         return menu
+    }
+}
+
+/// File → Open Session: the saved sessions, newest first.
+final class SessionMenu: NSObject, NSMenuDelegate {
+    static let shared = SessionMenu()
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let names = SavedSessions.names()
+        if names.isEmpty {
+            menu.addItem(withTitle: "No Saved Sessions", action: nil, keyEquivalent: "").isEnabled = false
+        }
+        for name in names {
+            let item = menu.addItem(withTitle: name, action: #selector(AppDelegate.openNamedSession(_:)), keyEquivalent: "")
+            item.representedObject = name
+            if let s = SavedSessions.load(name) {
+                item.toolTip = (s.everything ? "Everything" : "Layout only") + ", " + Prefs.plural(s.windows.count, "window")
+            }
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Show Saved Sessions in Finder", action: #selector(AppDelegate.revealSessions(_:)), keyEquivalent: "")
     }
 }

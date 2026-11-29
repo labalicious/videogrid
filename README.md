@@ -21,6 +21,18 @@ It handles anything VLC can play (MKV, MP4, MOV, AVI, WebM, TS, and many more), 
 
 - **Switch layouts any time** from the Layout menu. Every tile keeps its videos.
 - **Move any tile into the big slot** with ⌘1.
+
+### Arranging tiles
+- **Close a tile:** point at a tile and click the × in its corner, or right-click it and choose *Close Tile*. The other tiles in its row (or column) share the space, or, if you prefer, the tile next to it grows into the gap (Settings → Tiles). If the tile has videos in its playlist, Video Grid asks first.
+- **Merge two tiles:** right-click a tile and choose *Merge With*, then the tile next to it. The first tile grows to cover both and the other one closes. In a 3×3, merging tile 2 with tile 5 makes tile 2 twice as tall.
+- **Move a tile:** drag the ✥ in a tile's corner onto another tile, and the two swap places, playlists and all. Or right-click and choose *Swap With*.
+- **Name tiles** such as "Apples", "Oranges" and "Pears" instead of numbers. Right-click a tile and choose *Name This Tile…*. The name shows on the tile, on its playlist, and in the file browser's *Play on Screen* menu, so you know where a video is going. Settings → Tiles can name new tiles for you.
+- **Undo:** *Edit → Undo* (⌘Z) puts back a closed, merged, moved or renamed tile, with its videos.
+
+### Saved sessions
+- *File → Save Session…* (⌘S) keeps your windows under a name. Save **everything** (videos, playlists, where each video was, tile sizes and names, and all your settings), or **just the layout** (the windows, their tiles, tile sizes and names).
+- *File → Open Session* lists them. Opening one replaces the windows you have open.
+- Settings → General can open a saved session every time Video Grid starts.
 - **Maximize one tile** to fill the window with ⌘Return, and press Esc to go back. You choose what happens to the other videos' sound: they go quiet while it's maximized and get it back afterwards, or they keep playing. Set it in Settings or with *Playback → Silence Others When Maximized*.
 
 ### Windows
@@ -59,9 +71,10 @@ It handles anything VLC can play (MKV, MP4, MOV, AVI, WebM, TS, and many more), 
 - **Placement:** put the sidebar on the left or the right, drag its edge to resize it, or hide it with ⌃⌘S or the title-bar button.
 
 ### Settings
-*Video Grid → Settings…* (⌘,) has four pages:
-- **General:** dark, light, or system appearance, and whether each video shows its number and file name. What happens at launch: resume where you left off, open your default windows, or ask for a layout. It spells out what your default windows are, for example "2 windows with 9 videos in all. Window 1 is 2×2 (4 videos); Window 2 is XOO/XOO (5 videos, 1 of them bigger)". Also play statistics, which are off until you turn them on: how many times videos have played and played to the end, and your five most played videos. They're kept only on your Mac, and *Reset Statistics…* clears them.
+*Video Grid → Settings…* (⌘,) has five pages:
+- **General:** dark, light, or system appearance, and whether each video shows its name (or number) and file name. What happens at launch: resume where you left off, open your default windows, ask for a layout, or open a saved session. It spells out what your default windows are, for example "2 windows with 9 videos in all. Window 1 is 2×2 (4 videos); Window 2 is XOO/XOO (5 videos, 1 of them bigger)". Also play statistics, which are off until you turn them on: how many times videos have played and played to the end, and your five most played videos. They're kept only on your Mac, and *Reset Statistics…* clears them.
 - **Windows:** your default windows: how many to open, their layouts (the same for all or one each) and a summary of the result. Also the most windows allowed at once.
+- **Tiles:** whether the move and close buttons appear when you point at a tile, what fills a closed tile's space, whether to ask before closing a tile that has videos, and names for new tiles (with a button to apply them to the tiles already open). Also where saved sessions are kept.
 - **Playback:** repeat, random, and mute for new screens (with a button to apply them to every open screen), what dropping a video on a screen does, whether a maximized video silences the others or they keep playing, and which speakers to play through.
 - **File Browser:** names or thumbnails, left or right, the folder it starts in, and whether new windows show it.
 
@@ -76,6 +89,8 @@ It handles anything VLC can play (MKV, MP4, MOV, AVI, WebM, TS, and many more), 
 | ⌥⌘4 / ⌥⌘6 / ⌥⌘9 | Switch to 2×2 / 3×2 / 3×3 |
 | ⇧⌘L | Custom layout |
 | ⌘N | New grid window |
+| ⌘S | Save session |
+| ⌘Z / ⇧⌘Z | Undo / redo a tile change |
 | ⌘O | Add files to the selected tile |
 | ⌘, | Settings |
 
@@ -128,6 +143,7 @@ The app is written in Swift and AppKit and talks to libVLC 3 through its C API. 
 | `Sources/Player.swift` | One libVLC player with its playlist, repeat, random, and A-B loop. Blocking libVLC calls run off the main thread. |
 | `Sources/VideoView.swift` | Zoom and pan, done by cropping the source picture in VLC. |
 | `Sources/TileView.swift`, `PlaylistView.swift` | Per-tile controls, the playlist, and the A-B popover. |
+| `Sources/TileEdit.swift` | Closing and merging tiles in a running grid, and working out the new pattern. |
 | `Sources/LayoutTree.swift` | Turns a pattern like `XOO/XOO` into nested splits so each dividing line drags on its own. |
 | `Sources/GridWindowController.swift` | The grid, its draggable lines, the sidebar, and the window-wide keys. |
 | `Sources/FileBrowserView.swift` | The file browser sidebar, its names/thumbnails views, and its Play on Screen menu. |
@@ -135,7 +151,7 @@ The app is written in Swift and AppKit and talks to libVLC 3 through its C API. 
 | `Sources/Settings.swift` | The preferences and the Settings window. |
 | `Sources/Speakers.swift` | Choosing the speakers, and following them as they're connected and disconnected. |
 | `Sources/Stats.swift` | The opt-in play statistics. |
-| `Sources/Session.swift` | Saving and resuming windows and playlists, and finding (or reconnecting) the file browser's starting folder. |
+| `Sources/Session.swift` | Saving and resuming windows and playlists, named sessions, and finding (or reconnecting) the file browser's starting folder. |
 | `Sources/LayoutPicker.swift`, `Support.swift` | The layout picker and pattern parsing. |
 | `Sources/DebugHarness.swift` | Test-only (`DEBUG=1 ./build.sh`): drives the app and saves pictures of the window. |
 

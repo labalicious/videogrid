@@ -3,6 +3,7 @@ import AppKit
 /// What the file browser needs from the grid window it sits in.
 protocol FileBrowserDelegate: AnyObject {
     var screenTitles: [String?] { get }                       // one per tile, in screen order
+    var screenNames: [String] { get }                         // the tiles' names ("" for none)
     func browser(_ browser: FileBrowserView, send urls: [URL], toScreen index: Int, play: Bool)
     func browserOpen(_ browser: FileBrowserView, urls: [URL])   // double-click
     func browserShowScreenNumbers(_ show: Bool, highlight: Int?)
@@ -405,18 +406,20 @@ final class FileBrowserView: NSVisualEffectView, NSOutlineViewDataSource, NSOutl
         }
         let urls = picked.map(\.url)
         let titles = delegate?.screenTitles ?? []
+        let names = delegate?.screenNames ?? []
 
         for (title, play) in [("Play on Screen", true), ("Add to Screen’s Playlist", false)] {
             let sub = NSMenu()
             sub.delegate = self
             screenMenus.insert(ObjectIdentifier(sub))
             for (i, name) in titles.enumerated() {
-                let item = NSMenuItem(title: "Screen \(i + 1)", action: #selector(sendToScreen(_:)), keyEquivalent: "")
+                let label = names.indices.contains(i) && !names[i].isEmpty ? "\(i + 1)  \(names[i])" : "Screen \(i + 1)"
+                let item = NSMenuItem(title: label, action: #selector(sendToScreen(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = ScreenTarget(urls: urls, index: i, play: play)
                 if play && i < 9 { item.keyEquivalent = "\(i + 1)"; item.keyEquivalentModifierMask = [] }
                 let detail = name ?? "empty"
-                let text = NSMutableAttributedString(string: "Screen \(i + 1)", attributes: [.font: NSFont.menuFont(ofSize: 0)])
+                let text = NSMutableAttributedString(string: label, attributes: [.font: NSFont.menuFont(ofSize: 0)])
                 text.append(NSAttributedString(string: "   \(detail)", attributes: [
                     .font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
                 item.attributedTitle = text

@@ -20,6 +20,7 @@ final class PlaylistTableView: NSTableView {
 final class PlaylistView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let player: Player
     var tileNumber: Int
+    var tileName = ""
     var onPlayRequested: (() -> Void)?
     var onAddRequested: (() -> Void)?
 
@@ -120,7 +121,7 @@ final class PlaylistView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.reloadData()
         emptyLabel.isHidden = !player.items.isEmpty
         let n = player.items.count
-        titleLabel.stringValue = "Tile \(tileNumber) playlist" + (n > 0 ? "  ·  \(n) item\(n == 1 ? "" : "s")" : "")
+        titleLabel.stringValue = (tileName.isEmpty ? "Tile \(tileNumber)" : tileName) + " playlist" + (n > 0 ? "  ·  \(n) item\(n == 1 ? "" : "s")" : "")
     }
 
     // MARK: Actions

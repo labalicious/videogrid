@@ -74,6 +74,9 @@ struct GridLayout: Equatable {
     let tiles: [TileSpec]
 
     static let maxTiles = 16
+    /// Most rows or columns. Closing tiles can make finer grids than anyone types (a row of
+    /// three becoming two halves needs six columns).
+    static let maxSide = 24
     static let twoByTwo = try! GridLayout.parse("OO/OO")
     static let threeByTwo = try! GridLayout.parse("OOO/OOO")
     static let threeByThree = try! GridLayout.parse("OOO/OOO/OOO")
@@ -81,7 +84,8 @@ struct GridLayout: Equatable {
     struct ParseError: Error { let message: String }
 
     var title: String {
-        tiles.allSatisfy { $0.rowSpan == 1 && $0.colSpan == 1 } ? "\(cols)×\(rows)" : pattern
+        if tiles.allSatisfy({ $0.rowSpan == 1 && $0.colSpan == 1 }) { return "\(cols)×\(rows)" }
+        return pattern.count <= 15 ? pattern : "\(tiles.count) videos"
     }
 
     static func isSingle(_ ch: Character) -> Bool { ch == "O" || ch == "o" || ch == "." }
@@ -97,7 +101,9 @@ struct GridLayout: Equatable {
         guard grid.allSatisfy({ $0.count == cols }) else {
             throw ParseError(message: "Every row needs the same number of cells.")
         }
-        guard grid.count <= 8, cols <= 8 else { throw ParseError(message: "Use at most 8 rows and 8 columns.") }
+        guard grid.count <= maxSide, cols <= maxSide else {
+            throw ParseError(message: "Use at most \(maxSide) rows and \(maxSide) columns.")
+        }
 
         var tiles: [TileSpec] = []
         var seen = Set<Character>()

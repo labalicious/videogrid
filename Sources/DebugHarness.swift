@@ -229,7 +229,7 @@ extension DebugHarness {
         }
         if ProcessInfo.processInfo.environment["VLCGRID_MODE"] == "settings" {
             let sw = SettingsWindowController.shared
-            for page in 0..<4 {
+            for page in 0..<5 {
                 at(1.0 + Double(page)) {
                     sw.show(page: page)
                     sw.window?.contentView?.layoutSubtreeIfNeeded()
@@ -242,7 +242,11 @@ extension DebugHarness {
                         .write(to: URL(fileURLWithPath: outDir).appendingPathComponent("settings-\(page).png"))
                 }
             }
-            at(5.5) { NSApp.terminate(nil) }
+            at(6.5) { NSApp.terminate(nil) }
+            return
+        }
+        if ProcessInfo.processInfo.environment["VLCGRID_MODE"] == "tiles" {
+            tiles(app, outDir: outDir, at: at)
             return
         }
         if ProcessInfo.processInfo.environment["VLCGRID_MODE"] == "speakers" {
@@ -377,6 +381,98 @@ extension DebugHarness {
             print("DEBUG maximized, keep sound: muted \(g.tiles.prefix(3).map { $0.player.muted })")
         }
         at(18.0) { NSApp.terminate(nil) }
+    }
+}
+
+extension DebugHarness {
+    /// VLCGRID_MODE=tiles: merge, close, swap, undo/redo, the tile menu and named sessions.
+    static func tiles(_ app: AppDelegate, outDir: String, at: (Double, @escaping () -> Void) -> Void) {
+        let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]
+        let files = ((try? FileManager.default.contentsOfDirectory(at: movies, includingPropertiesForKeys: nil)) ?? [])
+            .filter { MediaFiles.extensions.contains($0.pathExtension.lowercased()) }
+            .sorted { $0.path < $1.path }
+        guard let g = app.debugGrids.first, files.count >= 3 else { print("DEBUG setup missing"); return }
+        func state(_ label: String) {
+            let names = g.tiles.map { t in "\(t.number):\(t.displayName)[\(t.player.items.first?.lastPathComponent.prefix(10) ?? "-")]" }
+            print("DEBUG \(label): \(g.layout.pattern) title '\(g.window!.title)' \(names.joined(separator: " "))")
+        }
+        func shot(_ name: String) {
+            guard let w = g.window, let img = capture(windowID: CGWindowID(w.windowNumber)) else { return }
+            try? NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])?
+                .write(to: URL(fileURLWithPath: outDir).appendingPathComponent(name + ".png"))
+        }
+        let undo = { g.window!.undoManager! }
+        at(1.5) {
+            for i in 0..<3 { g.tiles[i].add([files[i]], autoplay: false) }
+            g.tiles[4].add([files[0]], autoplay: false)
+            state("start")
+            print("DEBUG merge candidates of tile 2: \(TileEdit.mergeCandidates(1, in: g.layout).map { "\($0.index + 1) \($0.side)" })")
+            print("DEBUG menu tile 2: \(g.debugMenu(1)?.items.map { $0.title + ($0.submenu.map { " [" + $0.items.map(\.title).joined(separator: ", ") + "]" } ?? "") } ?? [])")
+            shot("t0-start")
+        }
+        at(2.5) {
+            if let r = TileEdit.merge(1, with: 4, in: g.layout) { g.debugApply(r) }
+            state("merged 2+5")
+            shot("t1-merged")
+        }
+        at(3.5) { undo().undo(); state("undo merge") }
+        at(4.0) { undo().redo(); state("redo merge") }
+        at(4.5) {
+            if let r = TileEdit.close(0, in: g.layout, mode: .share) { g.debugApply(r) }
+            state("closed 1 (share)")
+            shot("t2-closed")
+        }
+        at(5.0) { undo().undo(); state("undo close") }
+        at(5.5) {
+            if let r = TileEdit.close(3, in: g.layout, mode: .neighbour) { g.debugApply(r) }
+            state("closed 4 (neighbour)")
+        }
+        at(6.0) { undo().undo(); undo().undo(); state("undo twice") }
+        at(6.5) {
+            g.debugSwap(0, 2)
+            state("swap 1,3")
+            undo().undo(); state("undo swap")
+            var lay = GridLayout.twoByTwo
+            for i in 0..<8 {   // close down to one tile, every way round
+                guard let r = TileEdit.close(i % lay.tiles.count, in: lay, mode: i % 2 == 0 ? .share : .neighbour) else {
+                    print("DEBUG close chain stops at \(lay.pattern)"); break
+                }
+                lay = r.layout
+                print("DEBUG chain \(i): \(lay.pattern) survivors \(r.survivors)")
+            }
+            for p in ["OOO/OOO/OOO", "XOO/XOO", "OOOO/OOOO/OOOO/OOOO", "AAB/CDB/CEE"] {
+                let l = try! GridLayout.parse(p)
+                let out = (0..<l.tiles.count).map { i in TileEdit.close(i, in: l, mode: .share)?.layout.pattern ?? "nil" }
+                print("DEBUG close each of \(p): \(out)")
+            }
+        }
+        at(7.0) {
+            try? SavedSessions.save("Debug Test", windows: [g.snapshot()], everything: true)
+            try? SavedSessions.save("Debug Layout", windows: [g.snapshot()], everything: false)
+            print("DEBUG sessions: \(SavedSessions.names())")
+            if let l = SavedSessions.load("Debug Layout") {
+                print("DEBUG layout-only: everything \(l.everything) \(l.windows.map { "\($0.layout) items \($0.tiles.map(\.items.count)) names \($0.tiles.map { $0.name ?? "" })" })")
+            }
+            if let e = SavedSessions.load("Debug Test") {
+                print("DEBUG everything: settings keys \(e.settings.keys.sorted().prefix(12)) … \(e.settings.count) total")
+            }
+            if let r = TileEdit.merge(1, with: 4, in: g.layout) { g.debugApply(r) }
+            state("merged before open")
+            app.openSession(named: "Debug Layout", replacing: true)
+        }
+        at(8.5) {
+            for (i, w) in app.debugGrids.enumerated() {
+                print("DEBUG after open \(i): \(w.layout.pattern) names \(w.tiles.map(\.displayName)) items \(w.tiles.map { $0.player.items.count })")
+            }
+            app.openSession(named: "Debug Test", replacing: true)
+        }
+        at(10.0) {
+            for (i, w) in app.debugGrids.enumerated() {
+                print("DEBUG after open everything \(i): \(w.layout.pattern) items \(w.tiles.map { $0.player.items.count })")
+            }
+            for n in ["Debug Test", "Debug Layout"] { try? FileManager.default.removeItem(at: SavedSessions.url(n)) }
+            NSApp.terminate(nil)
+        }
     }
 }
 #endif

@@ -32,6 +32,34 @@ final class LayoutNode {
         if case .split(_, let children) = kind { children.forEach { $0.resetSizes() } }
     }
 
+    /// Every split's weights, outermost first (saved with a session so dragged sizes come back).
+    var allWeights: [[Double]] {
+        var out: [[Double]] = []
+        collect(&out)
+        return out
+    }
+
+    private func collect(_ out: inout [[Double]]) {
+        guard case .split(_, let children) = kind else { return }
+        out.append(weights.map(Double.init))
+        children.forEach { $0.collect(&out) }
+    }
+
+    /// Puts saved weights back. Splits whose saved list doesn't fit keep their even sizes.
+    func setAllWeights(_ list: [[Double]]) {
+        var i = 0
+        apply(list, &i)
+    }
+
+    private func apply(_ list: [[Double]], _ i: inout Int) {
+        guard case .split(_, let children) = kind else { return }
+        if list.indices.contains(i), list[i].count == weights.count, list[i].allSatisfy({ $0 > 0 && $0.isFinite }) {
+            weights = list[i].map { CGFloat($0) }
+        }
+        i += 1
+        children.forEach { $0.apply(list, &i) }
+    }
+
     // MARK: Building
 
     static func build(_ layout: GridLayout) -> LayoutNode {

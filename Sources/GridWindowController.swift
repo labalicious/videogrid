@@ -41,6 +41,12 @@ final class GridView: NSView {
         needsLayout = true
     }
 
+    /// The dragged sizes, for saving; setting them back only works on the same layout.
+    var sizes: [[Double]] {
+        get { tree?.allWeights ?? [] }
+        set { tree?.setAllWeights(newValue); needsLayout = true }
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         needsLayout = true
@@ -216,6 +222,8 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         NotificationCenter.default.addObserver(self, selector: #selector(applyPlaybackDefaults),
                                                name: Prefs.applyPlaybackToAll, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(prefsChanged), name: Prefs.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(applyDefaultNames),
+                                               name: Prefs.applyNamesToAll, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -225,10 +233,7 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func apply(layout: GridLayout) {
         self.layout = layout
         while tiles.count < layout.tiles.count {
-            let tile = TileView(number: tiles.count + 1)
-            tile.delegate = self
-            tiles.append(tile)
-            gridView.addSubview(tile)
+            tiles.append(makeTile(number: tiles.count + 1))
         }
         while tiles.count > layout.tiles.count {
             let tile = tiles.removeLast()
@@ -238,7 +243,185 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if let s = selected, !tiles.contains(where: { $0 === s }) { deselect() }
         setMaximized(nil)
         gridView.configure(layout: layout, tiles: tiles)
+        updateTitle()
+        window?.undoManager?.removeAllActions(withTarget: self)
+    }
+
+    private func makeTile(number: Int) -> TileView {
+        let tile = TileView(number: number)
+        tile.name = Prefs.defaultTileName(number - 1)
+        tile.delegate = self
+        gridView.addSubview(tile)
+        return tile
+    }
+
+    private func updateTitle() {
         window?.title = "Video Grid: \(layout.title)"
+        for (n, t) in tiles.enumerated() {
+            if t.number != n + 1 { t.number = n + 1 }
+            t.canClose = TileEdit.close(n, in: layout, mode: .share) != nil
+        }
+    }
+
+    // MARK: Closing, merging and moving tiles
+    //
+    // Each change is a TileEdit.Result: the new layout plus which old tile goes where. Tiles
+    // that stay keep playing; closed ones stop. ⌘Z brings closed tiles back with their playlists.
+
+    private func applyEdit(_ r: TileEdit.Result, actionName: String) {
+        let oldLayout = layout
+        let oldSizes = gridView.sizes
+        let closed = tiles.indices.filter { !r.survivors.contains($0) }
+        let saved = Dictionary(uniqueKeysWithValues: closed.map { ($0, tiles[$0].snapshot(mutedByApp: false)) })
+        let kept = r.survivors.map { tiles[$0] }
+        for i in closed {
+            tiles[i].shutdown()
+            tiles[i].removeFromSuperview()
+            mutedForMaximize.removeAll { $0 === tiles[i] }
+        }
+        tiles = kept
+        layout = r.layout
+        if let s = selected, !tiles.contains(where: { $0 === s }) { deselect() }
+        setMaximized(nil)
+        gridView.configure(layout: layout, tiles: tiles, resetSizes: oldLayout != layout)
+        updateTitle()
+
+        guard let undo = window?.undoManager else { return }
+        undo.registerUndo(withTarget: self) { me in
+            // Back to the old layout: the tiles that stayed go back to their old places,
+            // closed ones come back from what they had.
+            guard me.layout == r.layout, me.tiles.count == r.survivors.count else { return }
+            var back = [TileView?](repeating: nil, count: oldLayout.tiles.count)
+            for (j, old) in r.survivors.enumerated() { back[old] = me.tiles[j] }
+            for (i, s) in saved {
+                let t = me.makeTile(number: i + 1)
+                t.restore(s)
+                back[i] = t
+            }
+            me.tiles = back.compactMap { $0 }
+            me.layout = oldLayout
+            me.setMaximized(nil)
+            me.gridView.configure(layout: oldLayout, tiles: me.tiles, resetSizes: true)
+            me.gridView.sizes = oldSizes
+            me.updateTitle()
+            undo.registerUndo(withTarget: me) { $0.applyEdit(r, actionName: actionName) }
+            undo.setActionName(actionName)
+        }
+        undo.setActionName(actionName)
+    }
+
+    /// The X on a tile, or Close Tile in its menu. Asks first when it has videos (Settings → Tiles).
+    func tileRequestsClose(_ tile: TileView) {
+        guard let i = tiles.firstIndex(where: { $0 === tile }), tiles.count > 1, let window else { return }
+        let close = { [weak self] in
+            guard let self, let i = self.tiles.firstIndex(where: { $0 === tile }),
+                  let r = TileEdit.close(i, in: self.layout, mode: Prefs.closeMode) else { return }
+            self.applyEdit(r, actionName: "Close \(tile.displayName)")
+        }
+        guard Prefs.confirmCloseTile, !tile.player.items.isEmpty else { return close() }
+        let alert = NSAlert()
+        alert.messageText = "Close \(tile.displayName)?"
+        let n = tile.player.items.count
+        alert.informativeText = "Its playlist (\(Prefs.plural(n, "video"))) closes with it, and the tiles next to it take its space. "
+            + "Edit → Undo brings it back."
+        alert.addButton(withTitle: "Close Tile")
+        alert.addButton(withTitle: "Cancel")
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Don’t ask again"
+        _ = i
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            if alert.suppressionButton?.state == .on { Prefs.confirmCloseTile = false }
+            close()
+        }
+    }
+
+    private func merge(_ tile: TileView, with other: TileView) {
+        guard let a = tiles.firstIndex(where: { $0 === tile }), let b = tiles.firstIndex(where: { $0 === other }),
+              let r = TileEdit.merge(a, with: b, in: layout) else { NSSound.beep(); return }
+        applyEdit(r, actionName: "Merge Tiles")
+    }
+
+    /// Swaps two tiles, videos, playlists and names included. Sizes stay where they were.
+    private func swap(_ a: Int, _ b: Int) {
+        guard a != b, tiles.indices.contains(a), tiles.indices.contains(b) else { return }
+        var order = Array(tiles.indices)
+        order.swapAt(a, b)
+        applyEdit(TileEdit.Result(layout: layout, survivors: order), actionName: "Move Tile")
+    }
+
+    func tile(_ tile: TileView, receivedTile other: TileView) {
+        guard let a = tiles.firstIndex(where: { $0 === other }), let b = tiles.firstIndex(where: { $0 === tile }) else { return }
+        swap(a, b)
+        select(other)
+    }
+
+    func rename(_ tile: TileView) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Name Tile \(tile.number)"
+        alert.informativeText = "The name shows on the tile and in the file browser’s Play on Screen menu. Leave it empty to show just the number."
+        let field = NSTextField(string: tile.name)
+        field.placeholderString = "e.g. Apples"
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Name Tile")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            let old = tile.name
+            tile.name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard old != tile.name, let undo = self?.window?.undoManager else { return }
+            undo.registerUndo(withTarget: tile) { $0.name = old }
+            undo.setActionName("Name Tile")
+        }
+    }
+
+    func tileMenu(_ tile: TileView) -> NSMenu? {
+        guard let i = tiles.firstIndex(where: { $0 === tile }) else { return nil }
+        select(tile)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ enabled: Bool = true, _ action: @escaping () -> Void) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: #selector(MenuAction.run(_:)), keyEquivalent: "")
+            let a = MenuAction(action)
+            item.target = a
+            item.representedObject = a
+            item.isEnabled = enabled
+            return item
+        }
+        menu.addItem(add("Name This Tile…") { [weak self] in self?.rename(tile) })
+        menu.addItem(add("Add Videos…") { [weak self] in self?.addFiles(to: tile) })
+        menu.addItem(.separator())
+
+        let move = NSMenu()
+        move.autoenablesItems = false
+        for (j, t) in tiles.enumerated() where j != i {
+            move.addItem(add(t.name.isEmpty ? "Position \(j + 1)" : "Position \(j + 1): \(t.name)") { [weak self] in
+                self?.swap(i, j)
+                self?.select(tile)
+            })
+        }
+        let moveItem = NSMenuItem(title: "Swap With", action: nil, keyEquivalent: "")
+        moveItem.submenu = move
+        moveItem.isEnabled = tiles.count > 1
+        menu.addItem(moveItem)
+
+        let merge = NSMenu()
+        merge.autoenablesItems = false
+        for c in TileEdit.mergeCandidates(i, in: layout) {
+            let other = tiles[c.index]
+            merge.addItem(add("\(other.displayName) (\(c.side))") { [weak self] in self?.merge(tile, with: other) })
+        }
+        let mergeItem = NSMenuItem(title: "Merge With", action: nil, keyEquivalent: "")
+        mergeItem.submenu = merge
+        mergeItem.isEnabled = merge.numberOfItems > 0
+        mergeItem.toolTip = "This tile grows over the one next to it, which closes."
+        menu.addItem(mergeItem)
+        menu.addItem(.separator())
+        menu.addItem(add("Close Tile", tile.canClose) { [weak self] in self?.tileRequestsClose(tile) })
+        return menu
     }
 
     // MARK: Selection
@@ -460,6 +643,7 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: FileBrowserDelegate
 
     var screenTitles: [String?] { tiles.map(\.currentTitle) }
+    var screenNames: [String] { tiles.map(\.name) }
 
     func browser(_ browser: FileBrowserView, send urls: [URL], toScreen index: Int, play: Bool) {
         guard tiles.indices.contains(index) else { return }
@@ -505,7 +689,7 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.prompt = "Add"
-        panel.message = tile.map { "Add videos (or folders) to screen \($0.number)" }
+        panel.message = tile.map { "Add videos (or folders) to \($0.displayName)" }
             ?? "Add videos (or folders). They fill the empty screens in order."
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK else { return }
@@ -560,11 +744,16 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func snapshot() -> SavedWindow {
         SavedWindow(layout: layout.pattern, frame: window.map { NSStringFromRect($0.frame) } ?? "",
-                    tiles: tiles.map { t in t.snapshot(mutedByApp: mutedForMaximize.contains { $0 === t }) })
+                    tiles: tiles.map { t in t.snapshot(mutedByApp: mutedForMaximize.contains { $0 === t }) },
+                    sizes: gridView.sizes)
     }
 
-    func restore(_ saved: SavedWindow) {
-        for (tile, s) in zip(tiles, saved.tiles) { tile.restore(s) }
+    /// `layoutOnly`: just names and sizes, no videos (a session saved as "Layout only").
+    func restore(_ saved: SavedWindow, layoutOnly: Bool = false) {
+        for (tile, s) in zip(tiles, saved.tiles) {
+            if layoutOnly { if let n = s.name { tile.name = n } } else { tile.restore(s) }
+        }
+        if let sizes = saved.sizes { gridView.sizes = sizes }
     }
 
     @objc private func applyPlaybackDefaults() {
@@ -594,9 +783,16 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// Swap the selected tile (and its videos) into position 1, the big tile in layouts like XOO/XOO.
     @objc func moveSelectedToFirst(_ sender: Any?) {
         guard let s = selected, let i = tiles.firstIndex(where: { $0 === s }), i > 0 else { return }
-        tiles.swapAt(0, i)
-        for (n, t) in tiles.enumerated() { t.number = n + 1 }
-        gridView.configure(layout: layout, tiles: tiles, resetSizes: false)
+        swap(0, i)
+        select(s)
+    }
+
+    @objc func closeSelectedTile(_ sender: Any?) { if let s = selected { tileRequestsClose(s) } }
+    @objc func nameSelectedTile(_ sender: Any?) { if let s = selected { rename(s) } }
+
+    /// Settings → Tiles → "Apply to Open Tiles".
+    @objc func applyDefaultNames() {
+        for (i, t) in tiles.enumerated() { t.name = Prefs.defaultTileName(i) }
     }
 
     @objc func resetTileSizes(_ sender: Any?) { gridView.resetSizes() }
@@ -616,6 +812,9 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func debugKey(_ e: NSEvent) -> Bool { handle(e) }
     var debugSelectedNumber: Int? { selected?.number }
     func debugSelect(_ i: Int?) { if let i { select(tiles[i]) } else { deselect() } }
+    func debugApply(_ r: TileEdit.Result) { applyEdit(r, actionName: "Test") }
+    func debugSwap(_ a: Int, _ b: Int) { swap(a, b) }
+    func debugMenu(_ i: Int) -> NSMenu? { tileMenu(tiles[i]) }
     #endif
 
     @objc func playPauseAll(_ sender: Any?) {
@@ -668,6 +867,10 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.state = tiles.allSatisfy(all) ? .on : .off
         case #selector(moveSelectedToFirst(_:)):
             return selected != nil && selected !== tiles.first
+        case #selector(closeSelectedTile(_:)):
+            return selected?.canClose == true
+        case #selector(nameSelectedTile(_:)):
+            return selected != nil
         case #selector(toggleTitles(_:)):
             item.state = TileView.showTitles ? .on : .off
         case #selector(toggleMaximizeSelected(_:)):
@@ -687,4 +890,11 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         return true
     }
+}
+
+/// Runs a closure from a menu item (the item keeps it alive through representedObject).
+final class MenuAction: NSObject {
+    private let action: () -> Void
+    init(_ action: @escaping () -> Void) { self.action = action }
+    @objc func run(_ sender: Any?) { action() }
 }

@@ -4,6 +4,16 @@ protocol TileViewDelegate: AnyObject {
     func tileRequestsMaximizeToggle(_ tile: TileView)
     func tileRequestsSoloAudio(_ tile: TileView)
     func tileRequestsAddFiles(_ tile: TileView)
+    func tileRequestsClose(_ tile: TileView)
+    /// Another tile was dragged (by its move handle) onto this one: swap the two.
+    func tile(_ tile: TileView, receivedTile other: TileView)
+    /// The right-click menu (name, move, merge, close).
+    func tileMenu(_ tile: TileView) -> NSMenu?
+}
+
+/// The pasteboard type for dragging a whole tile to another place in the grid.
+extension NSPasteboard.PasteboardType {
+    static let videoGridTile = NSPasteboard.PasteboardType("local.videogrid.tile")
 }
 
 /// Small translucent label drawn over the video (tile number, file name, zoom, loop).
@@ -36,7 +46,9 @@ final class BadgeView: NSView {
 /// Big "screen number" shown over every tile while a Play on Screen menu is open.
 final class ScreenNumberView: NSView {
     private let label = NSTextField(labelWithString: "")
+    private let nameLabel = NSTextField(labelWithString: "")
     var number = 0 { didSet { label.stringValue = "\(number)" } }
+    var name = "" { didSet { nameLabel.stringValue = name; nameLabel.isHidden = name.isEmpty } }
     var highlighted = false { didSet { updateColors() } }
 
     init() {
@@ -46,13 +58,23 @@ final class ScreenNumberView: NSView {
         label.font = .systemFont(ofSize: 64, weight: .bold)
         label.textColor = .white
         label.alignment = .center
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
+        nameLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        nameLabel.textColor = .white
+        nameLabel.alignment = .center
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.isHidden = true
+        let stack = NSStackView(views: [label, nameLabel])
+        stack.orientation = .vertical
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
         NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            widthAnchor.constraint(equalToConstant: 120),
-            heightAnchor.constraint(equalToConstant: 110),
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
+            nameLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 260),
+            widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 110),
         ])
         updateColors()
     }
@@ -70,8 +92,22 @@ final class ScreenNumberView: NSView {
 /// One player in the grid: video (or playlist) on top, VLC-style controls along the bottom.
 final class TileView: NSView {
     var number: Int {
-        didSet { playlistView.tileNumber = number; playlistView.reload(); screenNumber.number = number }
+        didSet { playlistView.tileNumber = number; playlistView.reload(); screenNumber.number = number; refreshBadge() }
     }
+    /// The tile's own name ("Apples"), shown instead of its number. Empty: just the number.
+    var name = "" {
+        didSet {
+            playlistView.tileName = name
+            playlistView.reload()
+            screenNumber.name = name
+            controls.toolTip = name.isEmpty ? nil : name
+            refreshBadge()
+        }
+    }
+    /// "Apples", or "Tile 3" for a tile without a name.
+    var displayName: String { name.isEmpty ? "Tile \(number)" : name }
+    /// The grid hides the close button when this is the only tile.
+    var canClose = true { didSet { updateControls() } }
     let player = Player()
     weak var delegate: TileViewDelegate?
 
@@ -81,6 +117,10 @@ final class TileView: NSView {
     private let selectionOverlay = SelectionOverlay()
     private let screenNumber = ScreenNumberView()
     private let bar = NSVisualEffectView()
+    private let controls = TileControls()
+    /// Below the playlist's header (and its + − buttons) while the playlist shows.
+    private lazy var controlsTop = controls.topAnchor.constraint(equalTo: topAnchor, constant: 6)
+    private var hovering = false { didSet { updateControls() } }
 
     private var playButton: NSButton!
     private var repeatButton: NSButton!
@@ -140,10 +180,15 @@ final class TileView: NSView {
             self.delegate?.tileRequestsAddFiles(self)
         }
 
-        registerForDraggedTypes([.fileURL])
+        controls.closeButton.target = self
+        controls.closeButton.action = #selector(closeClicked)
+        controls.grip.tile = self
+        registerForDraggedTypes([.fileURL, .videoGridTile])
+        NotificationCenter.default.addObserver(self, selector: #selector(prefsChanged), name: Prefs.changed, object: nil)
         applyMode()
         updateBorder()
         playlistView.reload()
+        updateControls()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -154,7 +199,7 @@ final class TileView: NSView {
         selectionOverlay.isHidden = true
         screenNumber.isHidden = true
         screenNumber.number = number
-        for v in [videoView, selectionOverlay, playlistView, badge, bar, screenNumber] as [NSView] {
+        for v in [videoView, selectionOverlay, playlistView, badge, bar, controls, screenNumber] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -235,7 +280,10 @@ final class TileView: NSView {
 
             badge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             badge.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            badge.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
+            badge.trailingAnchor.constraint(lessThanOrEqualTo: controls.leadingAnchor, constant: -6),
+
+            controlsTop,
+            controls.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
 
             screenNumber.centerXAnchor.constraint(equalTo: centerXAnchor),
             screenNumber.centerYAnchor.constraint(equalTo: videoView.centerYAnchor),
@@ -264,8 +312,33 @@ final class TileView: NSView {
         playlistView.isHidden = !showsPlaylist
         videoView.isHidden = showsPlaylist
         playlistButton?.contentTintColor = showsPlaylist ? .controlAccentColor : nil
+        controlsTop.constant = showsPlaylist ? 34 : 6
         refreshBadge()
     }
+
+    /// Move and close buttons in the top corner, while the pointer is over the tile.
+    private func updateControls() {
+        let show = hovering && Prefs.tileControls
+        controls.isHidden = !show
+        controls.closeButton.isHidden = !canClose
+    }
+
+    @objc private func prefsChanged() { updateControls() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if trackingAreas.isEmpty {
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                           owner: self, userInfo: nil))
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    @objc private func closeClicked() { delegate?.tileRequestsClose(self) }
+
+    override func menu(for event: NSEvent) -> NSMenu? { delegate?.tileMenu(self) }
 
     private func updateBorder() {
         let green = dropHighlight || screenNumberHighlighted
@@ -309,7 +382,7 @@ final class TileView: NSView {
     private func refreshBadge() {
         var parts: [String] = []
         if Self.showTitles {
-            parts.append("\(number)")
+            parts.append(name.isEmpty ? "\(number)" : name)
             if let url = player.currentURL { parts.append(url.lastPathComponent) }
         }
         if player.lastError { parts.append("⚠︎ can't play this file") }
@@ -422,10 +495,11 @@ final class TileView: NSView {
     func snapshot(mutedByApp: Bool) -> SavedTile {
         SavedTile(items: player.items.map(\.path), current: player.currentIndex, time: player.resumeTime,
                   playing: player.isPlaying, repeatMode: player.repeatMode.rawValue, shuffle: player.shuffle,
-                  volume: player.volume, muted: player.muted && !mutedByApp, showsPlaylist: showsPlaylist)
+                  volume: player.volume, muted: player.muted && !mutedByApp, showsPlaylist: showsPlaylist, name: name)
     }
 
     func restore(_ s: SavedTile) {
+        if let n = s.name { name = n }
         player.repeatMode = RepeatMode(rawValue: s.repeatMode) ?? .off
         player.restore(items: s.items.map { URL(fileURLWithPath: $0) }, current: s.current, time: s.time)
         player.shuffle = s.shuffle
@@ -488,7 +562,18 @@ final class TileView: NSView {
 
     // MARK: Drag & drop onto the video area: add and play
 
+    /// The tile being dragged here by its move handle (not this one).
+    private func draggedTile(_ sender: NSDraggingInfo) -> TileView? {
+        guard let t = (sender.draggingSource as? TileGrip)?.tile, t !== self else { return nil }
+        return t
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.types?.contains(.videoGridTile) == true {
+            guard draggedTile(sender) != nil else { return [] }
+            dropHighlight = true
+            return .move
+        }
         guard !MediaFiles.urls(from: sender.draggingPasteboard).isEmpty else { return [] }
         dropHighlight = true
         return .copy
@@ -498,6 +583,11 @@ final class TileView: NSView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         dropHighlight = false
+        if sender.draggingPasteboard.types?.contains(.videoGridTile) == true {
+            guard let other = draggedTile(sender) else { return false }
+            delegate?.tile(self, receivedTile: other)
+            return true
+        }
         let files = MediaFiles.expand(MediaFiles.urls(from: sender.draggingPasteboard))
         guard !files.isEmpty else { return false }
         dropped(files)
@@ -507,5 +597,96 @@ final class TileView: NSView {
     /// Dropping on a screen plays the new video now (unless Settings says to queue it).
     func dropped(_ files: [URL]) {
         if Prefs.dropPlaysNow { playNow(files) } else { add(files, autoplay: true) }
+    }
+}
+
+/// The move handle and close button in a tile's top corner.
+final class TileControls: NSView {
+    let grip = TileGrip()
+    let closeButton = NSButton()
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        layer?.cornerRadius = 6
+        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close tile")
+        closeButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+        closeButton.isBordered = false
+        closeButton.contentTintColor = .white
+        closeButton.toolTip = "Close this tile. The tiles next to it take its space."
+        let stack = NSStackView(views: [grip, closeButton])
+        stack.spacing = 2
+        stack.edgeInsets = NSEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            grip.widthAnchor.constraint(equalToConstant: 22), grip.heightAnchor.constraint(equalToConstant: 22),
+            closeButton.widthAnchor.constraint(equalToConstant: 22), closeButton.heightAnchor.constraint(equalToConstant: 22),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+}
+
+/// Drag this onto another tile to swap the two, videos and all.
+final class TileGrip: NSView, NSDraggingSource {
+    weak var tile: TileView?
+    private let image = NSImageView()
+
+    init() {
+        super.init(frame: .zero)
+        image.image = NSImage(systemSymbolName: "arrow.up.and.down.and.arrow.left.and.right", accessibilityDescription: "Move tile")
+        image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+        image.contentTintColor = .white
+        image.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(image)
+        NSLayoutConstraint.activate([
+            image.centerXAnchor.constraint(equalTo: centerXAnchor),
+            image.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        toolTip = "Drag onto another tile to swap places with it"
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
+
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let tile else { return }
+        let item = NSPasteboardItem()
+        item.setString("\(tile.number)", forType: .videoGridTile)
+        let dragItem = NSDraggingItem(pasteboardWriter: item)
+        let picture = Self.picture(tile.displayName)
+        let p = convert(event.locationInWindow, from: nil)
+        dragItem.setDraggingFrame(NSRect(x: p.x - picture.size.width / 2, y: p.y - picture.size.height / 2,
+                                         width: picture.size.width, height: picture.size.height), contents: picture)
+        beginDraggingSession(with: [dragItem], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+
+    /// A small label of the tile's name, shown under the pointer while dragging.
+    private static func picture(_ text: String) -> NSImage {
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14, weight: .semibold),
+                                                    .foregroundColor: NSColor.white]
+        let size = (text as NSString).size(withAttributes: attrs)
+        let box = NSSize(width: ceil(size.width) + 24, height: ceil(size.height) + 12)
+        return NSImage(size: box, flipped: false) { r in
+            NSColor.controlAccentColor.withAlphaComponent(0.9).setFill()
+            NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).fill()
+            (text as NSString).draw(at: NSPoint(x: 12, y: 6), withAttributes: attrs)
+            return true
+        }
     }
 }

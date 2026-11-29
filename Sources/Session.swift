@@ -13,12 +13,16 @@ struct SavedTile: Codable {
     var volume: Int
     var muted: Bool
     var showsPlaylist: Bool
+    /// The tile's name; nil in sessions saved before tiles had names.
+    var name: String? = nil
 }
 
 struct SavedWindow: Codable {
     var layout: String
     var frame: String
     var tiles: [SavedTile]
+    /// Dragged tile sizes (the weights of each split, outermost first); nil: even sizes.
+    var sizes: [[Double]]? = nil
 }
 
 struct SavedSession: Codable {
@@ -34,6 +38,106 @@ struct SavedSession: Codable {
     func save() {
         guard let data = try? JSONEncoder().encode(self) else { return }
         UserDefaults.standard.set(data, forKey: Self.key)
+    }
+}
+
+// MARK: - Named sessions (File → Save Session…)
+
+/// Sessions saved by name, one file each in ~/Library/Application Support/Video Grid/Sessions.
+/// "Everything" keeps the videos, playlists, tile sizes and all settings; "layout only" keeps the
+/// windows, their layouts, tile names and sizes.
+enum SavedSessions {
+    struct Loaded {
+        let windows: [SavedWindow]
+        let everything: Bool
+        let settings: [String: Any]
+    }
+
+    static let fileExtension = "videogrid"
+    /// Settings that a session never carries: the resume session itself, statistics, and system keys.
+    private static let skipped: Set<String> = ["session", "stats", "statsEnabled", "launch", "launchSession"]
+
+    static var folder: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return base.appendingPathComponent("Video Grid/Sessions", isDirectory: true)
+    }
+
+    /// Saved session names, most recently saved first.
+    static func names() -> [String] {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+        var found: [(name: String, date: Date)] = []
+        for f in files where f.pathExtension == fileExtension {
+            let values = try? f.resourceValues(forKeys: [.contentModificationDateKey])
+            found.append((f.deletingPathExtension().lastPathComponent, values?.contentModificationDate ?? .distantPast))
+        }
+        found.sort { a, b in
+            if a.date != b.date { return a.date > b.date }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+        return found.map { $0.name }
+    }
+
+    static func url(_ name: String) -> URL {
+        // Slashes and colons can't be in a file name.
+        let safe = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        return folder.appendingPathComponent(safe).appendingPathExtension(fileExtension)
+    }
+
+    static func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: url(name).path) }
+
+    static func save(_ name: String, windows: [SavedWindow], everything: Bool) throws {
+        var list = windows
+        if !everything {
+            list = list.map { w in
+                var w = w
+                w.tiles = w.tiles.map { t in
+                    SavedTile(items: [], current: nil, time: 0, playing: false, repeatMode: 0, shuffle: false,
+                              volume: 100, muted: false, showsPlaylist: false, name: t.name)
+                }
+                return w
+            }
+        }
+        var plist: [String: Any] = [
+            "version": 1,
+            "kind": everything ? "everything" : "layout",
+            "windows": try JSONEncoder().encode(list),
+        ]
+        if everything { plist["settings"] = currentSettings() }
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try data.write(to: url(name), options: .atomic)
+    }
+
+    static func load(_ name: String) -> Loaded? {
+        guard let data = try? Data(contentsOf: url(name)),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let json = plist["windows"] as? Data,
+              let windows = try? JSONDecoder().decode([SavedWindow].self, from: json) else { return nil }
+        return Loaded(windows: windows, everything: plist["kind"] as? String != "layout",
+                      settings: plist["settings"] as? [String: Any] ?? [:])
+    }
+
+    /// Video Grid's own settings (not the resume session, statistics or macOS's keys).
+    private static func currentSettings() -> [String: Any] {
+        let all = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "local.videogrid") ?? [:]
+        return all.filter { !skipped.contains($0.key) && !$0.key.hasPrefix("NS") && !$0.key.hasPrefix("Apple") }
+    }
+
+    /// Puts a session's settings back, then tells everything to redraw.
+    static func apply(settings: [String: Any]) {
+        let d = UserDefaults.standard
+        for (k, v) in settings where !skipped.contains(k) && !k.hasPrefix("NS") && !k.hasPrefix("Apple") { d.set(v, forKey: k) }
+        TileView.showTitles = d.object(forKey: "showTitles") as? Bool ?? true
+        Prefs.applyLook()
+        Speakers.refresh()
+        Prefs.post()
+        NotificationCenter.default.post(name: GridWindowController.browserSideChanged, object: nil)
+    }
+
+    static func reveal() {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
     }
 }
 

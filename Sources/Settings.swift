@@ -5,9 +5,11 @@ enum Prefs {
     static let changed = Notification.Name("VideoGridPrefsChanged")
     /// Settings → Playback → "Apply to All Open Screens".
     static let applyPlaybackToAll = Notification.Name("VideoGridApplyPlaybackToAll")
+    /// Settings → Tiles → "Apply to Open Tiles".
+    static let applyNamesToAll = Notification.Name("VideoGridApplyNamesToAll")
     private static var d: UserDefaults { .standard }
 
-    enum Launch: String { case resume, defaults, ask }
+    enum Launch: String { case resume, defaults, ask, session }
     enum Look: String { case dark, light, system }
     enum BrowserStyle: String, CaseIterable {
         case names, smallThumbnails, largeThumbnails
@@ -34,6 +36,7 @@ enum Prefs {
             switch d.string(forKey: "launch") {
             case "resume", "lastLayout": .resume
             case "defaults": .defaults
+            case "session": .session
             default: .ask
             }
         }
@@ -96,6 +99,45 @@ enum Prefs {
 
     static func plural(_ n: Int, _ word: String) -> String {
         "\(n.formatted()) \(word)\(n == 1 ? "" : "s")"
+    }
+
+    /// The saved session to open at launch (when `launch` is `.session`).
+    static var launchSession: String? {
+        get { d.string(forKey: "launchSession") }
+        set { d.set(newValue, forKey: "launchSession"); post() }
+    }
+
+    // MARK: Tiles
+
+    /// Move and close buttons in a tile's corner while the pointer is over it.
+    static var tileControls: Bool {
+        get { flag("tileControls", default: true) }
+        set { d.set(newValue, forKey: "tileControls"); post() }
+    }
+    /// Ask before closing a tile that has videos in its playlist.
+    static var confirmCloseTile: Bool {
+        get { flag("confirmCloseTile", default: true) }
+        set { d.set(newValue, forKey: "confirmCloseTile"); post() }
+    }
+    /// How a closed tile's space is filled.
+    static var closeMode: TileEdit.CloseMode {
+        get { TileEdit.CloseMode(rawValue: d.string(forKey: "closeMode") ?? "") ?? .share }
+        set { d.set(newValue.rawValue, forKey: "closeMode"); post() }
+    }
+    /// Names for new tiles, in order ("Apples", "Oranges"…). Tiles past the last one get none.
+    static var tileNames: [String] {
+        get { d.stringArray(forKey: "tileNames") ?? [] }
+        set {
+            let clean = newValue.map { $0.trimmingCharacters(in: .whitespaces) }
+            var list = Array(clean.prefix(GridLayout.maxTiles))
+            while list.last?.isEmpty == true { list.removeLast() }
+            d.set(list, forKey: "tileNames")
+            post()
+        }
+    }
+    static func defaultTileName(_ index: Int) -> String {
+        let list = tileNames
+        return list.indices.contains(index) ? list[index] : ""
     }
 
     // MARK: Playback
@@ -200,7 +242,7 @@ enum Prefs {
 final class SettingsWindowController: NSWindowController {
     static let shared = SettingsWindowController()
 
-    private let pages = ["General", "Windows", "Playback", "File Browser"]
+    private let pages = ["General", "Windows", "Tiles", "Playback", "File Browser"]
     private lazy var tabs = NSSegmentedControl(labels: pages, trackingMode: .selectOne,
                                                target: self, action: #selector(tabChosen))
     private let container = NSView()
@@ -278,8 +320,9 @@ final class SettingsWindowController: NSWindowController {
         let grid: NSGridView
         switch page {
         case 1: grid = windowsPage()
-        case 2: grid = playbackPage()
-        case 3: grid = browserPage()
+        case 2: grid = tilesPage()
+        case 3: grid = playbackPage()
+        case 4: grid = browserPage()
         default: grid = generalPage()
         }
         grid.rowSpacing = 10
@@ -308,10 +351,13 @@ final class SettingsWindowController: NSWindowController {
                          selected: [Prefs.Look.dark, .light, .system].firstIndex(of: Prefs.look) ?? 0) {
             Prefs.look = [Prefs.Look.dark, .light, .system][$0]
         }
-        let titles = checkbox("Show the number and file name on each video", Prefs.showTitles) { Prefs.showTitles = $0 }
-        let launch = popup(["Resume where I left off", "Open my default windows", "Ask which layout to use"],
-                           selected: [Prefs.Launch.resume, .defaults, .ask].firstIndex(of: Prefs.launch) ?? 2) {
-            Prefs.launch = [Prefs.Launch.resume, .defaults, .ask][$0]
+        let titles = checkbox("Show each tile's name (or number) and file name", Prefs.showTitles) { Prefs.showTitles = $0 }
+        let launches: [Prefs.Launch] = [.resume, .defaults, .ask, .session]
+        let launch = popup(["Resume where I left off", "Open my default windows", "Ask which layout to use",
+                            "Open a saved session"],
+                           selected: launches.firstIndex(of: Prefs.launch) ?? 2) {
+            if launches[$0] == .session, Prefs.launchSession == nil { Prefs.launchSession = SavedSessions.names().first }
+            Prefs.launch = launches[$0]
         }
         let launchNote: String
         switch Prefs.launch {
@@ -322,6 +368,10 @@ final class SettingsWindowController: NSWindowController {
             launchNote = "Opens \(Prefs.defaultWindowsSummary)."
         case .ask:
             launchNote = "Shows the layout picker, so you choose the grid each time."
+        case .session:
+            launchNote = SavedSessions.names().isEmpty
+                ? "You haven't saved a session yet. Use File → Save Session… first. Until then it opens \(Prefs.defaultWindowsSummary)."
+                : "Opens this session every time. If it's gone, it opens \(Prefs.defaultWindowsSummary)."
         }
 
         var rows: [[NSView]] = [
@@ -330,8 +380,15 @@ final class SettingsWindowController: NSWindowController {
             [empty, titles],
             [heading("Opening"), empty],
             [label("When Video Grid opens:"), launch],
-            [empty, note(launchNote)],
         ]
+        let sessions = SavedSessions.names()
+        if Prefs.launch == .session, !sessions.isEmpty {
+            let current = Prefs.launchSession.flatMap { sessions.firstIndex(of: $0) }
+            let p = popup(sessions, selected: current ?? 0) { Prefs.launchSession = sessions[$0] }
+            if current == nil { Prefs.launchSession = sessions[0] }
+            rows.append([label("Session:"), p])
+        }
+        rows.append([empty, note(launchNote)])
         if Prefs.launch != .ask {
             rows.append([empty, button("Change Default Windows…") { [weak self] in self?.show(page: 1) }])
         }
@@ -385,6 +442,51 @@ final class SettingsWindowController: NSWindowController {
         alert.beginSheetModal(for: window) { r in if r == .alertFirstButtonReturn { Stats.reset() } }
     }
 
+    private func tilesPage() -> NSGridView {
+        let controls = checkbox("Show move and close buttons when the pointer is over a tile", Prefs.tileControls) {
+            Prefs.tileControls = $0
+        }
+        let modes: [TileEdit.CloseMode] = [.share, .neighbour]
+        let mode = popup(["The other tiles in its row or column share the space",
+                          "The tile next to it grows into the space"],
+                         selected: modes.firstIndex(of: Prefs.closeMode) ?? 0) { Prefs.closeMode = modes[$0] }
+        let ask = checkbox("Ask before closing a tile that has videos", Prefs.confirmCloseTile) { Prefs.confirmCloseTile = $0 }
+
+        let names = NSTextField(string: Prefs.tileNames.joined(separator: ", "))
+        names.placeholderString = "Apples, Oranges, Pears"
+        names.widthAnchor.constraint(equalToConstant: 320).isActive = true
+        (names.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
+        on(names) { f in
+            let list = f.stringValue.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            if list != Prefs.tileNames { Prefs.tileNames = list }
+        }
+        let apply = button("Apply to Open Tiles") {
+            NotificationCenter.default.post(name: Prefs.applyNamesToAll, object: nil)
+        }
+        let reveal = button("Show Saved Sessions in Finder") { SavedSessions.reveal() }
+        let count = SavedSessions.names().count
+
+        let grid = NSGridView(views: [
+            [heading("Closing and moving"), empty],
+            [empty, controls],
+            [label("When a tile closes:"), mode],
+            [empty, ask],
+            [empty, note("Drag a tile's move button onto another tile to swap them. Right-click a tile to name, "
+                         + "swap, merge or close it. Edit → Undo puts things back.")],
+            [heading("Names"), empty],
+            [label("Name new tiles:"), names],
+            [empty, note("In tile order, separated by commas. Tiles past the last name show just their number.")],
+            [empty, apply],
+            [heading("Saved sessions"), empty],
+            [empty, note("File → Save Session… keeps your windows under a name: either everything (videos, playlists, "
+                         + "tile sizes and all settings) or just the layout. File → Open Session brings one back. "
+                         + (count == 0 ? "None saved yet." : "\(Prefs.plural(count, "session")) saved."))],
+            [empty, reveal],
+        ])
+        for r in [0, 5, 9] { headingRow(grid, r) }
+        return grid
+    }
+
     private func windowsPage() -> NSGridView {
         let max = Prefs.maxWindows
         let count = popup((1...max).map { $0 == 1 ? "1 window" : "\($0) windows" }, selected: Prefs.windowCount - 1) {
@@ -412,6 +514,7 @@ final class SettingsWindowController: NSWindowController {
         case .defaults: used = "They open every time Video Grid starts."
         case .resume: used = "They open when Video Grid starts with nothing to resume."
         case .ask: used = "They aren't used right now: General is set to ask which layout to use when Video Grid opens."
+        case .session: used = "They open when the saved session chosen in General can't be found."
         }
         rows.append([empty, note("That's \(Prefs.defaultWindowsSummary). " + used)])
         rows += [
