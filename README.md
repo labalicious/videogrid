@@ -23,11 +23,12 @@ It handles anything VLC can play (MKV, MP4, MOV, AVI, WebM, TS, and many more), 
 - **Move any tile into the big slot** with ⌘1.
 
 ### Arranging tiles
+- **Add a tile:** *Layout → Add Tile* (⌘T) cuts the selected tile in half (or the biggest tile, if none is selected), and the new, empty tile takes one half. A window holds up to 16 tiles. To choose the side, right-click a tile and choose *Add Tile → Left, Right, Above* or *Below*.
 - **Close a tile:** point at a tile and click the × in its corner, or right-click it and choose *Close Tile*. The other tiles in its row (or column) share the space, or, if you prefer, the tile next to it grows into the gap (Settings → Tiles). If the tile has videos in its playlist, Video Grid asks first.
 - **Merge two tiles:** right-click a tile and choose *Merge With*, then the tile next to it. The first tile grows to cover both and the other one closes. In a 3×3, merging tile 2 with tile 5 makes tile 2 twice as tall.
 - **Move a tile:** drag the ✥ in a tile's corner onto another tile, and the two swap places, playlists and all. Or right-click and choose *Swap With*.
 - **Name tiles** such as "Apples", "Oranges" and "Pears" instead of numbers. Right-click a tile and choose *Name This Tile…*. The name shows on the tile, on its playlist, and in the file browser's *Play on Screen* menu, so you know where a video is going. Settings → Tiles can name new tiles for you.
-- **Undo:** *Edit → Undo* (⌘Z) puts back a closed, merged, moved or renamed tile, with its videos.
+- **Undo:** *Edit → Undo* (⌘Z) puts back a closed, merged, moved or renamed tile, with its videos, and takes away an added one.
 
 ### Saved sessions
 - *File → Save Session…* (⌘S) keeps your windows under a name. Save **everything** (videos, playlists, where each video was, tile sizes and names, and all your settings), or **just the layout** (the windows, their tiles, tile sizes and names).

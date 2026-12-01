@@ -5,8 +5,52 @@ import Foundation
 enum TileEdit {
     struct Result {
         let layout: GridLayout
-        /// `survivors[i]` is the old index of the tile that becomes tile i.
+        /// `survivors[i]` is the old index of the tile that becomes tile i, or `newTile` for an
+        /// added, empty tile.
         let survivors: [Int]
+    }
+
+    static let newTile = -1
+
+    /// Where an added tile goes, next to the tile it splits.
+    enum Side: CaseIterable {
+        case left, right, above, below
+        var title: String {
+            switch self {
+            case .left: return "Left"
+            case .right: return "Right"
+            case .above: return "Above"
+            case .below: return "Below"
+            }
+        }
+    }
+
+    /// Adds an empty tile by cutting tile `index` in two: the new tile takes the half on `side`.
+    /// Nil when the grid would get too big.
+    static func split(_ index: Int, side: Side, in layout: GridLayout) -> Result? {
+        guard layout.tiles.indices.contains(index) else { return nil }
+        let beside = side == .left || side == .right
+        // Double the grid along the cut, so every span is even and the tile halves exactly.
+        // `make` shrinks the grid back wherever it can.
+        let sr = beside ? 1 : 2, sc = beside ? 2 : 1
+        var cells: [(old: Int, spec: TileSpec)] = layout.tiles.enumerated().map { i, t in
+            (i, TileSpec(row: t.row * sr, col: t.col * sc, rowSpan: t.rowSpan * sr, colSpan: t.colSpan * sc))
+        }
+        let t = cells[index].spec
+        let first: TileSpec, second: TileSpec       // left/top half, right/bottom half
+        if beside {
+            let h = t.colSpan / 2
+            first = TileSpec(row: t.row, col: t.col, rowSpan: t.rowSpan, colSpan: h)
+            second = TileSpec(row: t.row, col: t.col + h, rowSpan: t.rowSpan, colSpan: t.colSpan - h)
+        } else {
+            let h = t.rowSpan / 2
+            first = TileSpec(row: t.row, col: t.col, rowSpan: h, colSpan: t.colSpan)
+            second = TileSpec(row: t.row + h, col: t.col, rowSpan: t.rowSpan - h, colSpan: t.colSpan)
+        }
+        let newGoesSecond = side == .right || side == .below
+        cells[index].spec = newGoesSecond ? first : second
+        cells.append((newTile, newGoesSecond ? second : first))
+        return make(rows: layout.rows * sr, cols: layout.cols * sc, cells)
     }
 
     /// How a closed tile's space is filled (Settings → Tiles).
@@ -146,12 +190,16 @@ enum TileEdit {
         let gr = cells.reduce(rows) { gcd(gcd($0, $1.spec.row), $1.spec.rowSpan) }
         let rows = rows / gr, cols = cols / gc
         var grid = Array(repeating: Array(repeating: Character("?"), count: cols), count: rows)
-        let letters = Array("ABCDEFGHIJKLMNPQRSTUVWXYZ")
+        // Any character but O, o and . names a big tile; each big tile needs its own.
+        let letters = Array("ABCDEFGHIJKLMNPQRSTUVWXYZabcdefghijklmnpqrstuvwxyz0123456789")
         var next = 0
         for (_, s) in cells {
             let r = s.row / gr, c = s.col / gc, rs = s.rowSpan / gr, cs = s.colSpan / gc
             let ch: Character
-            if rs == 1 && cs == 1 { ch = "O" } else { ch = letters[next % letters.count]; next += 1 }
+            if rs == 1 && cs == 1 { ch = "O" } else {
+                guard next < letters.count else { return nil }
+                ch = letters[next]; next += 1
+            }
             for rr in r..<(r + rs) { for cc in c..<(c + cs) {
                 guard grid.indices.contains(rr), grid[rr].indices.contains(cc), grid[rr][cc] == "?" else { return nil }
                 grid[rr][cc] = ch

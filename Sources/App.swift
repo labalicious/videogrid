@@ -325,8 +325,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ⌥⌘M  Mute / unmute all    ⌥-click a speaker: hear only that tile
         ⌥⌘4 / ⌥⌘6 / ⌥⌘9  Switch to 2×2 / 3×2 / 3×3   ⇧⌘L  Custom layout
         ⌘1  Move the selected tile to position 1 (the big one)
+        ⌘T  Add a tile (it takes half of the selected or biggest tile)
         Tile corner buttons: drag ✥ onto another tile to swap, × closes
-        Right-click a tile: name, swap, merge with a neighbour, close
+        Right-click a tile: name, swap, merge with a neighbour, add a tile, close
         ⌘S  Save session (everything or just the layout)   ⌘Z  Undo
         Drag the line between two videos to resize them
               (⌥-drag moves the whole line, double-click evens them out)
@@ -378,6 +379,7 @@ enum MainMenu {
         layout.addItem(.separator())
         layout.addItem(withTitle: "Reset Tile Sizes", action: #selector(GridWindowController.resetTileSizes(_:)), keyEquivalent: "")
         layout.addItem(withTitle: "Move Selected Tile to Position 1", action: #selector(GridWindowController.moveSelectedToFirst(_:)), keyEquivalent: "1")
+        layout.addItem(withTitle: "Add Tile", action: #selector(GridWindowController.addTileToGrid(_:)), keyEquivalent: "t")
         layout.addItem(withTitle: "Name Selected Tile…", action: #selector(GridWindowController.nameSelectedTile(_:)), keyEquivalent: "")
         layout.addItem(withTitle: "Close Selected Tile", action: #selector(GridWindowController.closeSelectedTile(_:)), keyEquivalent: "")
 

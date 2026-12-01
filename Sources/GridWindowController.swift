@@ -273,7 +273,9 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let oldSizes = gridView.sizes
         let closed = tiles.indices.filter { !r.survivors.contains($0) }
         let saved = Dictionary(uniqueKeysWithValues: closed.map { ($0, tiles[$0].snapshot(mutedByApp: false)) })
-        let kept = r.survivors.map { tiles[$0] }
+        let kept = r.survivors.enumerated().map { j, old in
+            old == TileEdit.newTile ? makeTile(number: j + 1) : tiles[old]
+        }
         for i in closed {
             tiles[i].shutdown()
             tiles[i].removeFromSuperview()
@@ -292,7 +294,15 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             // closed ones come back from what they had.
             guard me.layout == r.layout, me.tiles.count == r.survivors.count else { return }
             var back = [TileView?](repeating: nil, count: oldLayout.tiles.count)
-            for (j, old) in r.survivors.enumerated() { back[old] = me.tiles[j] }
+            for (j, old) in r.survivors.enumerated() {
+                if old == TileEdit.newTile {             // an added tile goes away again
+                    me.tiles[j].shutdown()
+                    me.tiles[j].removeFromSuperview()
+                    me.mutedForMaximize.removeAll { $0 === me.tiles[j] }
+                } else {
+                    back[old] = me.tiles[j]
+                }
+            }
             for (i, s) in saved {
                 let t = me.makeTile(number: i + 1)
                 t.restore(s)
@@ -340,6 +350,23 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard let a = tiles.firstIndex(where: { $0 === tile }), let b = tiles.firstIndex(where: { $0 === other }),
               let r = TileEdit.merge(a, with: b, in: layout) else { NSSound.beep(); return }
         applyEdit(r, actionName: "Merge Tiles")
+    }
+
+    /// Adds an empty tile by cutting `tile` in half. The selection stays where it was, so pressing
+    /// ⌘T again with nothing selected keeps splitting the biggest tile and the grid fills evenly.
+    private func addTile(next tile: TileView, side: TileEdit.Side) {
+        guard let i = tiles.firstIndex(where: { $0 === tile }),
+              let r = TileEdit.split(i, side: side, in: layout) else { NSSound.beep(); return }
+        applyEdit(r, actionName: "Add Tile")
+    }
+
+    /// Layout → Add Tile: splits the selected tile, or the biggest one (the last of those about
+    /// equally big, so a new tile goes at the end), across its longer side.
+    @objc func addTileToGrid(_ sender: Any?) {
+        let area = { (t: TileView) in t.frame.width * t.frame.height }
+        let biggest = tiles.map(area).max() ?? 0
+        guard let target = selected ?? tiles.last(where: { area($0) >= biggest * 0.97 }) else { return }
+        addTile(next: target, side: target.frame.width >= target.frame.height ? .right : .below)
     }
 
     /// Swaps two tiles, videos, playlists and names included. Sizes stay where they were.
@@ -419,6 +446,18 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         mergeItem.isEnabled = merge.numberOfItems > 0
         mergeItem.toolTip = "This tile grows over the one next to it, which closes."
         menu.addItem(mergeItem)
+
+        let addMenu = NSMenu()
+        addMenu.autoenablesItems = false
+        for side in TileEdit.Side.allCases {
+            addMenu.addItem(add(side.title, TileEdit.split(i, side: side, in: layout) != nil) { [weak self] in
+                self?.addTile(next: tile, side: side)
+            })
+        }
+        let addItem = NSMenuItem(title: "Add Tile", action: nil, keyEquivalent: "")
+        addItem.submenu = addMenu
+        addItem.toolTip = "A new, empty tile takes half of this one."
+        menu.addItem(addItem)
         menu.addItem(.separator())
         menu.addItem(add("Close Tile", tile.canClose) { [weak self] in self?.tileRequestsClose(tile) })
         return menu
@@ -560,9 +599,14 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func arrangeBrowser() {
         arranging = true
         defer { arranging = false }
+        // Only the browser moves; the grid (and the videos playing in it) stays in the window.
+        // A hidden browser is taken out of the split altogether. Left in (just hidden), the split
+        // view kept drawing a thin line where its divider had been, on top of the videos.
         browser.removeFromSuperview()
-        gridView.removeFromSuperview()
-        for v in browserOnRight ? [gridView, browser] : [browser, gridView] as [NSView] { split.addSubview(v) }
+        if gridView.superview !== split { split.addSubview(gridView) }
+        if !browser.isHidden {
+            split.addSubview(browser, positioned: browserOnRight ? .above : .below, relativeTo: gridView)
+        }
         browser.setSide(left: !browserOnRight)
         split.adjustSubviews()
         applyBrowserWidth()
@@ -585,9 +629,7 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         browser.isHidden = !visible
         UserDefaults.standard.set(visible, forKey: Self.browserVisibleKey)
-        split.adjustSubviews()
-        applyBrowserWidth()
-        updateBrowserButton()
+        arrangeBrowser()
     }
 
     @objc private func browserSideChanged() { arrangeBrowser() }
@@ -867,6 +909,8 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.state = tiles.allSatisfy(all) ? .on : .off
         case #selector(moveSelectedToFirst(_:)):
             return selected != nil && selected !== tiles.first
+        case #selector(addTileToGrid(_:)):
+            return !tiles.isEmpty && tiles.count < GridLayout.maxTiles
         case #selector(closeSelectedTile(_:)):
             return selected?.canClose == true
         case #selector(nameSelectedTile(_:)):

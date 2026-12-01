@@ -52,6 +52,7 @@ enum DebugHarness {
             return
         }
         if ProcessInfo.processInfo.environment["VLCGRID_SIDEBAR"] != nil {
+            grid.debugSetBrowserVisible(true)
             func post(_ type: NSEvent.EventType, _ code: UInt16, _ chars: String, raw: UInt = 0) {
                 let e = NSEvent.keyEvent(with: type, location: .zero,
                                          modifierFlags: NSEvent.ModifierFlags(rawValue: raw),
@@ -119,6 +120,74 @@ enum DebugHarness {
                 print("DEBUG menu closed: numbers shown \(tiles.map { $0.showsScreenNumber })")
             }
             at(14.0) { NSApp.terminate(nil) }
+            return
+        }
+        if ProcessInfo.processInfo.environment["VLCGRID_HIDEBAR"] != nil {
+            // Hide and show the sidebar while the videos play (the leftover-line bug).
+            grid.debugSetBrowserVisible(true)
+            at(3.0) { shot("h0-shown") }
+            at(3.5) { grid.debugSetBrowserVisible(false) }
+            at(3.6) { shot("h1-hidden-0.1s") }
+            at(4.5) { shot("h2-hidden-1s") }
+            at(6.0) { shot("h3-hidden-2.5s") }
+            at(6.5) { grid.debugSetBrowserVisible(true) }
+            at(7.5) { shot("h4-shown-again") }
+            at(8.0) { grid.debugSetBrowserVisible(false) }
+            at(9.0) { shot("h5-hidden-again") }
+            at(9.5) { NSApp.terminate(nil) }
+            return
+        }
+        if ProcessInfo.processInfo.environment["VLCGRID_ADDTILE"] != nil {
+            let undo = { grid.window!.undoManager! }
+            func state(_ label: String) {
+                let t = grid.tiles.map { "\($0.number):\($0.player.items.first?.lastPathComponent ?? "-")\($0.player.isPlaying ? "▶" : "")" }
+                print("DEBUG \(label): \(grid.layout.pattern) [\(t.joined(separator: " "))] selected \(grid.debugSelectedNumber.map(String.init) ?? "none")")
+            }
+            func run(_ menu: NSMenu?, _ path: [String]) {
+                var m = menu, item: NSMenuItem?
+                for title in path { item = m?.items.first { $0.title == title }; m = item?.submenu }
+                guard let item, let a = item.action else { print("DEBUG no menu item \(path)"); return }
+                print("DEBUG menu \(path) enabled \(item.isEnabled)")
+                NSApp.sendAction(a, to: item.target, from: item)
+            }
+            at(2.5) { state("start") }
+            at(3.0) { grid.addTileToGrid(nil); state("⌘T, none selected") }
+            at(3.5) { shot("a1-added-right-of-4") }
+            at(4.0) { run(grid.debugMenu(0), ["Add Tile", "Below"]); state("tile 1 → Add Tile → Below") }
+            at(4.5) { shot("a2-added-below-1") }
+            at(5.0) { undo().undo(); state("undo") }
+            at(5.3) { undo().undo(); state("undo again") }
+            at(5.6) { undo().redo(); state("redo") }
+            at(6.0) { grid.debugSelect(0); grid.addTileToGrid(nil); state("⌘T, tile 1 selected") }
+            at(6.5) { shot("a3-selected-split") }
+            at(7.0) {
+                for p in ["O", "OO/OO", "XOO/XOO", "AAB/CDB/CEE"] {
+                    let l = try! GridLayout.parse(p)
+                    for side in TileEdit.Side.allCases {
+                        let out = (0..<l.tiles.count).map { i in
+                            TileEdit.split(i, side: side, in: l).map { "\($0.layout.pattern)\($0.survivors)" } ?? "nil"
+                        }
+                        print("DEBUG split \(p) \(side): \(out)")
+                    }
+                }
+                var l = GridLayout.twoByTwo, n = 0
+                while let r = TileEdit.split(l.tiles.count - 1, side: n % 2 == 0 ? .right : .below, in: l) { l = r.layout; n += 1 }
+                print("DEBUG split until full: \(n) adds, \(l.tiles.count) tiles, \(l.rows)x\(l.cols)")
+            }
+            at(7.5) {
+                undo().removeAllActions()
+                grid.apply(layout: .twoByTwo)
+                grid.debugSelect(nil)
+                for n in 1...40 {
+                    let before = grid.tiles.count
+                    grid.addTileToGrid(nil)
+                    grid.window?.contentView?.layoutSubtreeIfNeeded()
+                    if grid.tiles.count == before { print("DEBUG repeated ⌘T stops after \(n - 1) adds: \(grid.tiles.count) tiles"); break }
+                    if [1, 2, 4, 5, 8, 12].contains(n) { print("DEBUG ⌘T ×\(n): \(grid.layout.pattern)") }
+                }
+                print("DEBUG final grid \(grid.layout.rows)x\(grid.layout.cols), \(grid.tiles.count) tiles")
+            }
+            at(8.5) { shot("a4-repeated"); NSApp.terminate(nil) }
             return
         }
         if ProcessInfo.processInfo.environment["VLCGRID_RESIZE"] != nil {
