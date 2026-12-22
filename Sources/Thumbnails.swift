@@ -30,16 +30,46 @@ final class Thumbnails {
     /// Already-made thumbnail, if any.
     func cached(_ url: URL) -> NSImage? { memory.object(forKey: url as NSURL) }
 
+    /// Asked for but not started yet, newest last.
+    private var queue: [URL] = []
+    private var running = 0
+    /// At most this many files are read for pictures at once. Each one reads part of a video, so
+    /// a folder of thumbnails on a network share used to start dozens of reads together and
+    /// starve the videos playing from the same share.
+    private static let maxRunning = 2
+
     /// Calls `done` on the main thread with the thumbnail, or nil if none could be made.
     func thumbnail(for url: URL, done: @escaping (NSImage?) -> Void) {
         if let img = cached(url) { done(img); return }
         if failed.contains(url) { done(nil); return }
         if waiting[url] != nil { waiting[url]!.append(done); return }
         waiting[url] = [done]
+        queue.append(url)
+        pump()
+    }
 
-        let disk = diskURL(for: url)
-        if let disk, let img = NSImage(contentsOf: disk) { finish(url, img); return }
+    private func pump() {
+        while running < Self.maxRunning, let url = queue.popLast() {   // newest first: the rows on screen now
+            running += 1
+            start(url)
+        }
+    }
 
+    private func start(_ url: URL) {
+        let dir = diskDir
+        // Looking the file up (size and date for the cache name) touches the share, so not here.
+        DispatchQueue.global(qos: .utility).async {
+            let disk = Self.diskURL(for: url, in: dir)
+            let saved = disk.flatMap { NSImage(contentsOf: $0) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let saved { self.finish(url, saved) } else { self.generate(url, disk) }
+                }
+            }
+        }
+    }
+
+    private func generate(_ url: URL, _ disk: URL?) {
         let request = QLThumbnailGenerator.Request(
             fileAt: url, size: CGSize(width: Self.pixelWidth / 2, height: Self.pixelWidth / 2),
             scale: 2, representationTypes: .thumbnail)
@@ -73,13 +103,15 @@ final class Thumbnails {
     private func finish(_ url: URL, _ img: NSImage?) {
         if let img { memory.setObject(img, forKey: url as NSURL) } else { failed.insert(url) }
         for cb in waiting.removeValue(forKey: url) ?? [] { cb(img) }
+        running -= 1
+        pump()
     }
 
     /// Forget everything about these files (e.g. after Refresh), so changed files get new pictures.
     func forgetFailures() { failed.removeAll() }
 
     /// One cache file per path + size + modification date, so an edited file gets a new picture.
-    private func diskURL(for url: URL) -> URL? {
+    nonisolated private static func diskURL(for url: URL, in diskDir: URL) -> URL? {
         guard let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) else { return nil }
         let key = "\(url.path)|\(v.fileSize ?? 0)|\(v.contentModificationDate?.timeIntervalSince1970 ?? 0)"
         var h: UInt64 = 0xcbf29ce484222325          // FNV-1a

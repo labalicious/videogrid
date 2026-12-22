@@ -41,7 +41,17 @@ enum MediaFiles {
                                 options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
     }
 
+    /// `expand` in the background, then `done` with the files on the main thread. Use this from
+    /// the interface: checking files and searching folders on a network share can take a while.
+    static func expand(_ urls: [URL], then done: @escaping ([URL]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let files = expand(urls)
+            DispatchQueue.main.async { done(files) }
+        }
+    }
+
     /// Files are kept as-is; folders are searched recursively for media files (sorted by name).
+    /// Blocking: reads the disk.
     static func expand(_ urls: [URL]) -> [URL] {
         var out: [URL] = []
         for url in urls {

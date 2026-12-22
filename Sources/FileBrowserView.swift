@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 /// What the file browser needs from the grid window it sits in.
 protocol FileBrowserDelegate: AnyObject {
@@ -10,36 +11,58 @@ protocol FileBrowserDelegate: AnyObject {
     func browserRequestsHide(_ browser: FileBrowserView)
 }
 
-/// A folder or media file in the browser. Children are read lazily, when a folder opens.
+/// A folder or media file in the browser. Children are read lazily, when a folder opens, and
+/// off the main thread: listing a folder on a network share can take seconds, and doing it on
+/// the main thread froze the whole window (the beach ball) while it did.
 final class FileNode: NSObject {
     let url: URL
     let isFolder: Bool
     private var cached: [FileNode]?
+    private var reading = false
 
     init(url: URL, isFolder: Bool) {
         self.url = url
         self.isFolder = isFolder
     }
 
-    var children: [FileNode] {
-        if let cached { return cached }
+    /// The children read so far: empty until `load` finishes.
+    var children: [FileNode] { cached ?? [] }
+    var isLoaded: Bool { cached != nil }
+
+    /// Reads the folder in the background, then calls `done` on the main thread. Does nothing
+    /// if it's already read or being read.
+    func load(_ done: @escaping () -> Void) {
+        guard isFolder, cached == nil, !reading else { return }
+        reading = true
+        let url = url
+        DispatchQueue.global(qos: .userInitiated).async {
+            let entries = Self.list(url)
+            DispatchQueue.main.async {
+                self.reading = false
+                self.cached = entries.map { FileNode(url: $0.url, isFolder: $0.isFolder) }
+                done()
+            }
+        }
+    }
+
+    /// Folders first, then media files, each by name.
+    private static func list(_ url: URL) -> [(url: URL, isFolder: Bool)] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey]
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
-        var folders: [FileNode] = [], files: [FileNode] = []
+        var folders: [URL] = [], files: [URL] = []
         for u in urls {
             let v = try? u.resourceValues(forKeys: Set(keys))
             if v?.isDirectory == true && v?.isPackage != true {
-                folders.append(FileNode(url: u, isFolder: true))
+                folders.append(u)
             } else if MediaFiles.extensions.contains(u.pathExtension.lowercased()) {
-                files.append(FileNode(url: u, isFolder: false))
+                files.append(u)
             }
         }
-        let byName: (FileNode, FileNode) -> Bool = {
-            $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending
+        let byName: (URL, URL) -> Bool = {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
         }
-        cached = folders.sorted(by: byName) + files.sorted(by: byName)
-        return cached!
+        return folders.sorted(by: byName).map { ($0, true) } + files.sorted(by: byName).map { ($0, false) }
     }
 
     func forget() { cached = nil }
@@ -325,7 +348,16 @@ final class FileBrowserView: NSVisualEffectView, NSOutlineViewDataSource, NSOutl
     // MARK: Outline data
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-        ((item as? FileNode) ?? root).children.count
+        let node = (item as? FileNode) ?? root
+        if !node.isLoaded {
+            // Shown empty for now; the rows appear when the background read finishes.
+            node.load { [weak self] in
+                guard let self else { return }
+                if node === self.root { self.outline.reloadData() }
+                else if self.outline.row(forItem: node) >= 0 { self.outline.reloadItem(node, reloadChildren: true) }
+            }
+        }
+        return node.children.count
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
@@ -528,7 +560,10 @@ final class FileCell: NSTableCellView {
         if style != .names, let img = Thumbnails.shared.cached(node.url) {
             setThumbnail(img)
         } else {
-            picture.image = NSWorkspace.shared.icon(forFile: node.url.path)
+            // By file type, not by the file itself: asking for a file's own icon reads it, and on a
+            // network share that held up drawing the list.
+            picture.image = NSWorkspace.shared.icon(
+                for: node.isFolder ? .folder : UTType(filenameExtension: node.url.pathExtension) ?? .movie)
             picture.layer?.backgroundColor = nil
             if style != .names {
                 let wanted = node.url

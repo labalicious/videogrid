@@ -588,9 +588,11 @@ final class TileView: NSView {
             delegate?.tile(self, receivedTile: other)
             return true
         }
-        let files = MediaFiles.expand(MediaFiles.urls(from: sender.draggingPasteboard))
-        guard !files.isEmpty else { return false }
-        dropped(files)
+        let urls = MediaFiles.urls(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else { return false }
+        MediaFiles.expand(urls) { [weak self] files in
+            if !files.isEmpty { self?.dropped(files) }
+        }
         return true
     }
 

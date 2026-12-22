@@ -689,13 +689,15 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func browser(_ browser: FileBrowserView, send urls: [URL], toScreen index: Int, play: Bool) {
         guard tiles.indices.contains(index) else { return }
-        let files = MediaFiles.expand(urls)
-        if play { tiles[index].playNow(files) } else { tiles[index].add(files, autoplay: false) }
+        let tile = tiles[index]
+        MediaFiles.expand(urls) { files in
+            if play { tile.playNow(files) } else { tile.add(files, autoplay: false) }
+        }
     }
 
     func browserOpen(_ browser: FileBrowserView, urls: [URL]) {
         let target = selected ?? tiles.first(where: { $0.player.items.isEmpty }) ?? tiles.first
-        target?.playNow(MediaFiles.expand(urls))
+        MediaFiles.expand(urls) { files in target?.playNow(files) }
     }
 
     func browserShowScreenNumbers(_ show: Bool, highlight: Int?) {
@@ -712,7 +714,10 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// Files opened from Finder/Dock: one per empty tile, in order; extras go to the selected tile.
     func distribute(_ urls: [URL]) {
-        let files = MediaFiles.expand(urls)
+        MediaFiles.expand(urls) { [weak self] files in self?.distribute(files: files) }
+    }
+
+    func distribute(files: [URL]) {
         guard !files.isEmpty else { return }
         var empty = tiles.filter { $0.player.items.isEmpty }
         var lastTarget: TileView?
@@ -735,7 +740,11 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             ?? "Add videos (or folders). They fill the empty screens in order."
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK else { return }
-            if let tile { tile.add(MediaFiles.expand(panel.urls), autoplay: false) } else { self?.distribute(panel.urls) }
+            if let tile {
+                MediaFiles.expand(panel.urls) { tile.add($0, autoplay: false) }
+            } else {
+                self?.distribute(panel.urls)
+            }
         }
     }
 

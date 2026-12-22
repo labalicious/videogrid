@@ -238,7 +238,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         grids.append(grid)
         grid.showWindow(nil)
         if !pendingURLs.isEmpty {
-            grid.distribute(pendingURLs)
+            // Files given at launch (command line, or opened from Finder before a window existed)
+            // go in right away, so --play and the session have them.
+            grid.distribute(files: MediaFiles.expand(pendingURLs))
             pendingURLs = []
         }
         return grid

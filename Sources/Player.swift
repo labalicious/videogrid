@@ -167,6 +167,11 @@ final class Player {
         let instance = VLC.shared.instance
         background({ mp in
             guard let media = libvlc_media_new_path(instance, path) else { return }
+            // A file on a network share gets a bigger read-ahead (VLC's default is 1 second), so a
+            // busy or briefly slow share doesn't stall the picture. Checked here, off the main thread.
+            if (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == false {
+                libvlc_media_add_option(media, ":file-caching=4000")
+            }
             if changed { libvlc_video_set_crop_geometry(mp, "") }   // a new file starts unzoomed
             libvlc_media_player_set_media(mp, media)
             libvlc_media_release(media)

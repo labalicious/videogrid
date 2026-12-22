@@ -207,9 +207,12 @@ final class PlaylistView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             player.move(IndexSet(rows), to: row)
             return true
         }
-        let files = MediaFiles.expand(MediaFiles.urls(from: info.draggingPasteboard))
-        guard !files.isEmpty else { return false }
-        player.insert(files, at: row)
+        let urls = MediaFiles.urls(from: info.draggingPasteboard)
+        guard !urls.isEmpty else { return false }
+        MediaFiles.expand(urls) { [weak self] files in
+            guard let self, !files.isEmpty else { return }
+            self.player.insert(files, at: min(row, self.player.items.count))
+        }
         return true
     }
 }
