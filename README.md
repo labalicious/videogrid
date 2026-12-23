@@ -104,6 +104,20 @@ Skip the layout picker and start playing right away:
 "/Applications/Video Grid.app/Contents/MacOS/VideoGrid" --layout XOO/XOO --play a.mp4 b.mkv c.mov
 ```
 
+### From other apps
+Other apps can send files to a screen with a `videogrid://` link. DTP uses this for its
+Play in Video Grid menu.
+
+- `videogrid://play?screen=2&file=/path/a.mp4` starts the file on screen 2 right away.
+  More than one `file=` is fine; paths are percent-encoded.
+- Leave out `screen` and the files go to the empty screens in order (then the selected one),
+  each one playing.
+- `videogrid://add?…` puts the files on the playlist without starting them.
+- If Video Grid isn't open, the link opens it first. It doesn't come to the front.
+- The front window's screens (names and what's playing) are announced as the distributed
+  notification `local.videogrid.screens` whenever they change; post `local.videogrid.hello`
+  to have them sent again.
+
 ## Requirements
 
 - macOS 14 Sonoma or later

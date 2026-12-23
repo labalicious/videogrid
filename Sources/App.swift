@@ -6,6 +6,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingURLs: [URL] = []
     private var autosave: Timer?
     private var terminating = false
+    private var launched = false
+    private var pendingRequests: [RemoteRequest] = []
+    private var broadcast: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Prefs.applyLook()
@@ -54,6 +57,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         RunLoop.main.add(t, forMode: .common)
         autosave = t
+        launched = true
+        runPendingRequests()
+        startBroadcasting()
+    }
+
+    // MARK: Requests from other apps (videogrid:// links)
+
+    /// The window requests go to: the one in front, else the newest.
+    private var activeGrid: GridWindowController? {
+        grids.first { $0.window?.isMainWindow == true } ?? grids.first { $0.window?.isKeyWindow == true } ?? grids.last
+    }
+
+    private func handle(_ request: RemoteRequest) {
+        guard launched, let grid = activeGrid else { pendingRequests.append(request); return }
+        grid.receive(request.files, screen: request.screen, play: request.play)
+    }
+
+    private func runPendingRequests() {
+        guard launched, activeGrid != nil, !pendingRequests.isEmpty else { return }
+        let waiting = pendingRequests
+        pendingRequests = []
+        waiting.forEach(handle)
+    }
+
+    /// Tells other apps (DTP) which screens the front window has, whenever that changes.
+    private func startBroadcasting() {
+        DistributedNotificationCenter.default().addObserver(
+            forName: ScreenBroadcast.hello, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { ScreenBroadcast.publish(self?.activeGrid, force: true) }
+        }
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { ScreenBroadcast.publish(self?.activeGrid) }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        broadcast = t
+        ScreenBroadcast.publish(activeGrid, force: true)
     }
 
     // MARK: Windows
@@ -189,6 +228,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !terminating { saveSession() }
         terminating = true
         autosave?.invalidate()
+        broadcast?.invalidate()
+        ScreenBroadcast.publish(nil, force: true)
         grids.forEach { $0.shutdown() }
         if Player.backgroundWork.wait(timeout: .now()) == .success { return .terminateNow }
         // A run-loop timer (not the main dispatch queue) so this also works when Quit was
@@ -204,9 +245,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    /// Files opened from Finder or dropped on the Dock icon.
+    /// Files opened from Finder or dropped on the Dock icon, and videogrid:// links.
     func application(_ application: NSApplication, open urls: [URL]) {
-        if let grid = grids.last { grid.distribute(urls) } else { pendingURLs += urls }
+        for url in urls where url.scheme?.lowercased() == RemoteRequest.scheme {
+            if let r = RemoteRequest(url) { handle(r) }
+        }
+        let files = urls.filter(\.isFileURL)
+        guard !files.isEmpty else { return }
+        if let grid = grids.last { grid.distribute(files) } else { pendingURLs += files }
     }
 
     private func showPicker() {
@@ -243,6 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             grid.distribute(files: MediaFiles.expand(pendingURLs))
             pendingURLs = []
         }
+        runPendingRequests()
         return grid
     }
 

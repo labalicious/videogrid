@@ -717,14 +717,32 @@ final class GridWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         MediaFiles.expand(urls) { [weak self] files in self?.distribute(files: files) }
     }
 
-    func distribute(files: [URL]) {
+    func distribute(files: [URL], play: Bool = false) {
         guard !files.isEmpty else { return }
         var empty = tiles.filter { $0.player.items.isEmpty }
         var lastTarget: TileView?
+        var started = Set<ObjectIdentifier>()
         for file in files {
-            let target = empty.isEmpty ? (lastTarget ?? selected ?? tiles.first) : empty.removeFirst()
-            target?.add([file], autoplay: false)
+            guard let target = empty.isEmpty ? (lastTarget ?? selected ?? tiles.first) : empty.removeFirst() else { return }
+            // With play, each screen starts the first file it gets; the rest queue up behind it.
+            if play && started.insert(ObjectIdentifier(target)).inserted {
+                target.playNow([file])
+            } else {
+                target.add([file], autoplay: false)
+            }
             lastTarget = target
+        }
+    }
+
+    /// Files sent by another app: to one screen (0-based), or spread over the empty ones.
+    func receive(_ urls: [URL], screen: Int?, play: Bool) {
+        MediaFiles.expand(urls) { [weak self] files in
+            guard let self, !files.isEmpty else { return }
+            if let i = screen, self.tiles.indices.contains(i) {
+                if play { self.tiles[i].playNow(files) } else { self.tiles[i].add(files, autoplay: false) }
+            } else {
+                self.distribute(files: files, play: play)
+            }
         }
     }
 
